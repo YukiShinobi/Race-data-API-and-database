@@ -66,8 +66,31 @@ if __name__ == "__main__":
             _, created, location = next(r for r in results if r[0] == 201)
             assert location == f"/api/laps/{created['id']}"
             assert call(location)[1] == created == lap | {"id": created["id"]}
-        with running(db):
+            rows = [{"lapNumber": n, "lapTimeMs": t} for n,t in [(4, 81000), (1, 81240), (3, 81000)]]
+            batch = {"sessionId": "TEST-43", "source": "synthetic:v1", "laps": rows}
+            for change in ({"laps": []}, {"laps": [None]}, {"laps": rows * 167},
+                           {"source": "bad tag"}, {"sessionId": "bad/"}, {"laps": rows + [{}]}):
+                assert call("/api/imports", batch | change)[0] == 400
+            assert call("/api/imports", batch | {"laps": rows * 2})[0] == 409
+            assert call("/api/imports", batch | {"sessionId": "TEST-42"})[0] == 409
             assert len(call(path)[1]) == 3
+            assert call("/api/imports", batch) == (201, {"imported":3}, "/api/sessions/TEST-43")
+            before = call("/api/sessions/TEST-43")[1]
+            assert before["bestMs"] == 81000 and before["meanMs"] == 81080
+            assert before["missingBetween"] == 1
+            assert [r["deltaMs"] for r in before["laps"]] == [240,0,0]
+            assert all(r["source"] == batch["source"] and r["importedUtc"] for r in before["laps"])
+            assert call("/api/sessions/MISSING")[0] == 404
+            assert call("/api/sessions/TEST-42")[1]["laps"][0]["source"] is None
+        with running(db):
+            assert len(call(path)[1]) == 6
+            assert call("/api/sessions/TEST-43")[1] == before
+            diff = "/api/compare?baseline=TEST-42&candidate="
+            assert call(diff + "MISSING")[0] == 404
+            result = call(diff + "TEST-43")[1]["laps"]
+            assert [r["lapNumber"] for r in result] == [1,3,4]
+            assert [r["deltaMs"] for r in result] == [-10,None,None]
+            assert result[1]["baselineMs"] is None and result[1]["candidateMs"] == 81000
             assert call(path + "?sessionId=TEST-42")[1] == [created]
             assert call(path + "?sessionId=MISSING")[1] == []
             assert call(path, lap)[0] == 409

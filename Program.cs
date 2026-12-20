@@ -24,6 +24,11 @@ using (var setup = db.CreateCommand())
             lap_time_ms INTEGER NOT NULL CHECK(lap_time_ms > 0),
             UNIQUE(session_id, lap_number)
         );
+        CREATE TABLE IF NOT EXISTS lap_sources (
+            lap_id INTEGER PRIMARY KEY REFERENCES laps(id),
+            source TEXT NOT NULL,
+            imported_utc TEXT NOT NULL
+        );
         INSERT OR IGNORE INTO laps(session_id, lap_number, lap_time_ms)
         VALUES ('SYNTHETIC-01', 1, 90123), ('SYNTHETIC-01', 2, 89500);
         """;
@@ -86,7 +91,105 @@ app.MapPost("/api/laps", IResult (NewLap input) =>
         return Results.Conflict(new { error = "Lap already exists in this session." });
     return Results.Created($"/api/laps/{id}", new Lap(id, input.SessionId, input.LapNumber, input.LapTimeMs));
 });
+
+app.MapPost("/api/imports", IResult (LapBatch batch) =>
+{
+    if (batch.SessionId is null || !Regex.IsMatch(batch.SessionId, @"\A[A-Za-z0-9_-]{1,48}\z")
+        || batch.Source is null || !Regex.IsMatch(batch.Source, @"\A[A-Za-z0-9_.:-]{1,128}\z")
+        || batch.Laps is not { Length: >= 1 and <= 500 }
+        || batch.Laps.Any(row => row is not { LapNumber: > 0, LapTimeMs: > 0 }))
+        return Results.BadRequest(new { error = "Provide a session ID, source tag and 1–500 positive lap numbers and times in ms." });
+
+    using var db = Open();
+    using var tx = db.BeginTransaction();
+    using var insert = db.CreateCommand();
+    insert.Transaction = tx;
+    insert.CommandText = """
+        INSERT INTO laps(session_id, lap_number, lap_time_ms) VALUES ($session, $lap, $time)
+        ON CONFLICT(session_id, lap_number) DO NOTHING RETURNING id
+        """;
+    insert.Parameters.AddWithValue("$session", batch.SessionId);
+    var number = insert.Parameters.Add("$lap", SqliteType.Integer);
+    var duration = insert.Parameters.Add("$time", SqliteType.Integer);
+    using var tag = db.CreateCommand();
+    tag.Transaction = tx;
+    tag.CommandText = "INSERT INTO lap_sources(lap_id, source, imported_utc) VALUES ($id, $source, $utc)";
+    tag.Parameters.AddWithValue("$source", batch.Source);
+    tag.Parameters.AddWithValue("$utc", DateTimeOffset.UtcNow.ToString("O"));
+    var key = tag.Parameters.Add("$id", SqliteType.Integer);
+    foreach (var row in batch.Laps)
+    {
+        number.Value = row.LapNumber;
+        duration.Value = row.LapTimeMs;
+        if (insert.ExecuteScalar() is not long id)
+        {
+            tx.Rollback();
+            return Results.Conflict(new { error = "Duplicate lap. No rows imported.", row.LapNumber });
+        }
+        key.Value = id;
+        tag.ExecuteNonQuery();
+    }
+    tx.Commit();
+    return Results.Created($"/api/sessions/{batch.SessionId}", new { imported = batch.Laps.Length });
+});
+
+app.MapGet("/api/sessions/{sessionId}", IResult (string sessionId) =>
+{
+    using var db = Open();
+    using var query = db.CreateCommand();
+    query.CommandText = """
+        SELECT l.lap_number, l.lap_time_ms, s.source, s.imported_utc
+        FROM laps l LEFT JOIN lap_sources s ON s.lap_id = l.id
+        WHERE l.session_id = $session ORDER BY l.lap_number
+        """;
+    query.Parameters.AddWithValue("$session", sessionId);
+    using var rows = query.ExecuteReader();
+    var laps = new List<TimedLap>();
+    while (rows.Read())
+        laps.Add(new(rows.GetInt32(0), rows.GetInt32(1),
+            rows.IsDBNull(2) ? null : rows.GetString(2), rows.IsDBNull(3) ? null : rows.GetString(3)));
+    if (laps.Count == 0) return Results.NotFound();
+    var bestMs = laps.Min(l => l.LapTimeMs);
+    return Results.Ok(new {
+        sessionId, bestMs, meanMs = laps.Average(l => l.LapTimeMs),
+        missingBetween = laps[^1].LapNumber - laps[0].LapNumber + 1 - laps.Count,
+        laps = laps.Select(l => new {
+            l.LapNumber, l.LapTimeMs, deltaMs = l.LapTimeMs - bestMs, l.Source, l.ImportedUtc
+        })
+    });
+});
+
+app.MapGet("/api/compare", IResult (string baseline, string candidate) =>
+{
+    using var db = Open();
+    using var query = db.CreateCommand();
+    query.CommandText = """
+        SELECT lap_number,
+            MAX(CASE WHEN session_id = $a THEN lap_time_ms END),
+            MAX(CASE WHEN session_id = $b THEN lap_time_ms END)
+        FROM laps WHERE session_id IN ($a, $b)
+        GROUP BY lap_number ORDER BY lap_number
+        """;
+    query.Parameters.AddWithValue("$a", baseline);
+    query.Parameters.AddWithValue("$b", candidate);
+    using var rows = query.ExecuteReader();
+    var laps = new List<Comparison>();
+    while (rows.Read())
+    {
+        int? a = rows.IsDBNull(1) ? null : rows.GetInt32(1);
+        int? b = rows.IsDBNull(2) ? null : rows.GetInt32(2);
+        laps.Add(new(rows.GetInt32(0), a, b, b - a));
+    }
+    if (!laps.Any(l => l.BaselineMs.HasValue) || !laps.Any(l => l.CandidateMs.HasValue))
+        return Results.NotFound();
+    return Results.Ok(new { baseline, candidate, laps });
+});
 app.Run();
 
 record Lap(long Id, string SessionId, int LapNumber, int LapTimeMs);
 record NewLap(string? SessionId, int LapNumber, int LapTimeMs);
+
+record LapBatch(string? SessionId, string? Source, Timing[]? Laps);
+record Timing(int LapNumber, int LapTimeMs);
+record TimedLap(int LapNumber, int LapTimeMs, string? Source, string? ImportedUtc);
+record Comparison(int LapNumber, int? BaselineMs, int? CandidateMs, int? DeltaMs);
