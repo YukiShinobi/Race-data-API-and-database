@@ -1,6 +1,12 @@
 # Race data API
 
-An ASP.NET Core 10 service that stores completed laps in SQLite. What happens if two clients submit the same lap at once? A unique constraint on the session and lap number makes the database decide which insert wins. One client receives HTTP 201 with a location. The others receive 409 without overwriting the original time.
+[**Open the portfolio demo ↗**](https://yuki-motorsport-lab.vercel.app/) · [Run the API](#run-locally) · [Batch import](#import-completed-laps-and-compare-runs) · [HTTP tests](check_api.py)
+
+The public demo runs entirely in the browser. This API and its database stay local.
+
+![A synthetic batch hits a duplicate lap and leaves the original lap intact](preview.svg)
+
+This ASP.NET Core 10 service stores completed laps in SQLite. What happens if two clients submit the same lap at once? A unique constraint on the session and lap number makes the database decide which insert wins. One client receives HTTP 201 with a location. The others receive 409 without overwriting the original time.
 
 ## Run locally
 
@@ -27,6 +33,11 @@ Use the dashboard converter's batch.json, or try this synthetic input. Use a sep
     curl -i -H 'Content-Type: application/json' -d '{"sessionId":"RUN-B","source":"synthetic:v1","laps":[{"lapNumber":1,"lapTimeMs":90000},{"lapNumber":3,"lapTimeMs":89500}]}' http://127.0.0.1:5080/api/imports
     curl http://127.0.0.1:5080/api/sessions/RUN-B
     curl 'http://127.0.0.1:5080/api/compare?baseline=SYNTHETIC-01&candidate=RUN-B'
+
+| GET endpoint | Result |
+| --- | --- |
+| `/api/sessions/{sessionId}` | Ordered laps with source, UTC import time, pace and coverage |
+| `/api/compare?baseline=A&candidate=B` | Candidate minus baseline by lap number, in ms |
 
 A batch takes 1–500 positive integer timings. Session IDs allow 1–48 ASCII letters, digits, underscores or hyphens. Source tags allow those characters plus dot and colon up to 128 characters. Invalid batches return 400. Duplicate lap numbers anywhere in the batch or session return 409 and roll back every insert. The service adds a separate source table on startup, preserving existing lap IDs.
 
