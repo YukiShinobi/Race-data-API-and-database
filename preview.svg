@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 300" role="img" aria-label="One duplicate rolls back the entire batch"><title>One duplicate rolls back the entire batch</title>
+<rect x="0" y="0" width="1040" height="300" rx="12" fill="#100a0f"/>
+<g font-family="system-ui, sans-serif">
+<text x="38" y="40" text-anchor="start" font-size="14" font-weight="700" fill="#ff5578">YUKI   /   MOTORSPORT LAB      03</text>
+<text x="38" y="84" text-anchor="start" font-size="31" font-weight="600" fill="#fff4f1">One duplicate rolls back the entire batch</text>
+<text x="38" y="113" text-anchor="start" font-size="17" font-weight="400" fill="#c9adb8">Synthetic example with lap 1 already stored at 90,123 ms. The client sends lap 2, followed by lap 1.</text>
+<path d="M953 26h12l-10 20h-12z" fill="#ff5578"/>
+<path d="M971 26h12l-10 20h-12z" fill="#ff5578"/>
+<path d="M989 26h12l-10 20h-12z" fill="#ff5578"/>
+<rect x="38" y="148" width="312" height="118" rx="5" fill="#22141b"/>
+<text x="54" y="178" text-anchor="start" font-size="13" font-weight="600" fill="#ff5578">01   /   FIRST INSERT</text>
+<text x="54" y="215" text-anchor="start" font-size="23" font-weight="600" fill="#fff4f1">Lap 2</text>
+<text x="54" y="244" text-anchor="start" font-size="15" font-weight="400" fill="#c9adb8">Pending in the transaction</text>
+<rect x="364" y="148" width="312" height="118" rx="5" fill="#421323"/>
+<text x="380" y="178" text-anchor="start" font-size="13" font-weight="600" fill="#ff5578">02   /   CONFLICT</text>
+<text x="380" y="215" text-anchor="start" font-size="23" font-weight="600" fill="#fff4f1">Lap 1 already exists</text>
+<text x="380" y="244" text-anchor="start" font-size="15" font-weight="400" fill="#c9adb8">HTTP 409 triggers rollback</text>
+<rect x="690" y="148" width="312" height="118" rx="5" fill="#22141b"/>
+<text x="706" y="178" text-anchor="start" font-size="13" font-weight="600" fill="#ff5578">03   /   STORED LAPS</text>
+<text x="706" y="215" text-anchor="start" font-size="23" font-weight="600" fill="#fff4f1">Lap 1 only</text>
+<text x="706" y="244" text-anchor="start" font-size="15" font-weight="400" fill="#c9adb8">Original time stays at 90,123 ms</text>
+</g></svg>

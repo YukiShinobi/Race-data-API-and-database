@@ -1,8 +1,4 @@
-bin/
-obj/
-*.db
-*.db-*
-*.sqlite*
-.vs/
-.env
-__pycache__/
+/laps.db*
+/local-data/
+/bin/
+/obj/
