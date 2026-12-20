@@ -95,3 +95,48 @@ if __name__ == "__main__":
             assert call(path + "?sessionId=MISSING")[1] == []
             assert call(path, lap)[0] == 409
             print("Passed persistence, duplicate writes, session filtering and HTTP contracts.")
+
+            assert before["missingRanges"] == [{"first": 2, "last": 2}]
+            sessions = call("/api/sessions")[1]
+            assert [s["sessionId"] for s in sessions] == ["SYNTHETIC-01", "TEST-42", "TEST-43"]
+            assert sessions[0]["untaggedLaps"] == 2
+            assert sessions[-1] == dict(sessionId="TEST-43", lapCount=3, firstLap=1,
+                                       lastLap=4, bestMs=81000, sourceCount=1, untaggedLaps=0)
+            pace = "/api/sessions/TEST-43/pace?length="
+            assert call(pace + "2")[1]["best"] == dict(firstLap=3, lastLap=4,
+                                                      totalMs=162000, meanMs=81000)
+            assert call(pace + "3")[1]["best"] is None
+            assert call(pace + "1")[1]["best"]["firstLap"] == 3
+            for length in ("0", "501"):
+                assert call(pace + length)[0] == 400
+            assert call("/api/sessions/UNKNOWN/pace?length=1")[0] == 404
+            imports = "/api/imports"
+            keyed = dict(batch, sessionId="RETRY", importKey="run.1")
+            assert call(imports, dict(keyed, importKey="invalid key"))[0] == 400
+            assert call(imports, dict(keyed, laps=rows * 2))[0] == 409
+            with ThreadPoolExecutor(3) as pool:
+                attempts = list(pool.map(lambda _: call(imports, keyed), range(3)))
+            assert sorted(a[0] for a in attempts) == [200, 200, 201]
+            original = call("/api/sessions/RETRY")[1]
+
+        with running(db):
+            assert call(imports, dict(keyed, laps=rows[::-1]))[:2] == (
+                200, dict(imported=0, replayed=True, lapCount=3))
+            for update in [dict(source="other"), dict(laps=rows[:-1]),
+                           dict(laps=[dict(rows[0], lapTimeMs=1)] + rows[1:])]:
+                assert call(imports, keyed | update)[0] == 409
+            assert call("/api/sessions/RETRY")[1] == original
+            sparse = dict(keyed, sessionId="SPARSE", laps=[
+                dict(lapNumber=n, lapTimeMs=2_000_000_000) for n in (5, 6, 2147483647)])
+            assert call(imports, sparse)[0] == 201
+            assert call("/api/sessions/SPARSE")[1]["missingRanges"] == [dict(first=7, last=2147483646)]
+            assert call("/api/sessions/SPARSE/pace?length=2")[1]["best"]["totalMs"] == 4_000_000_000
+            pairs = "/api/compare?baseline=TEST-43&candidate="
+            empty = call(pairs + "SPARSE")[1]["matched"]
+            assert empty["count"] == 0 and empty["meanDeltaMs"] is empty["totalDeltaMs"] is None
+            mixed = dict(batch, sessionId="MIX", laps=[
+                dict(lapNumber=n, lapTimeMs=t) for n,t in [(1,81250),(2,1),(3,81000),(4,80960)]])
+            assert call(imports, mixed)[0] == 201
+            assert call(pairs + "MIX")[1]["matched"] == dict(
+                count=3, candidateFaster=1, tied=1, baselineFaster=1, meanDeltaMs=-10, totalDeltaMs=-30)
+            print("Passed keyed retries, catalog, sparse intervals, rolling pace and paired statistics.")
