@@ -98,7 +98,7 @@ app.MapPost("/api/laps", IResult (NewLap input) =>
     return Results.Created($"/api/laps/{id}", new Lap(id, input.SessionId, input.LapNumber, input.LapTimeMs));
 });
 
-app.MapPost("/api/imports", IResult (LapBatch batch) =>
+static IResult? ValidateBatch(LapBatch batch)
 {
     if (batch.SessionId is null || !Regex.IsMatch(batch.SessionId, @"\A[A-Za-z0-9_-]{1,48}\z")
         || batch.Source is null || !Regex.IsMatch(batch.Source, @"\A[A-Za-z0-9_.:-]{1,128}\z")
@@ -107,17 +107,80 @@ app.MapPost("/api/imports", IResult (LapBatch batch) =>
         || batch.Laps.Any(row => row is not { LapNumber: > 0, LapTimeMs: > 0 }))
         return Results.BadRequest(new { error = "Provide a session ID, source tag, optional valid import key and 1–500 positive lap numbers and times in ms." });
 
+    return null;
+}
+
+static string CanonicalBatch(LapBatch batch) =>
+    System.Text.Json.JsonSerializer.Serialize(new {
+        batch.Source, laps = batch.Laps!.OrderBy(l => l.LapNumber)
+    });
+
+// A receipt can reconstruct the original keyed request even after other imports.
+app.MapGet("/api/sessions/{sessionId}/receipt", IResult (string sessionId, string importKey) =>
+{
+    using var db = Open();
+    using var query = db.CreateCommand();
+    query.CommandText = "SELECT payload FROM import_receipts WHERE session_id=$session AND import_key=$key";
+    query.Parameters.AddWithValue("$session", sessionId);
+    query.Parameters.AddWithValue("$key", importKey);
+    if (query.ExecuteScalar() is not string payload) return Results.NotFound();
+    var receipt = System.Text.Json.JsonSerializer.Deserialize<Receipt>(payload)!;
+    return Results.Ok(new LapBatch(sessionId, receipt.Source, receipt.Laps, importKey));
+});
+
+app.MapPost("/api/imports/preview", IResult (LapBatch batch) =>
+{
+    if (ValidateBatch(batch) is { } error) return error;
+    using var db = Open();
+    // One read snapshot for both the receipt and every requested timing.
+    using var tx = db.BeginTransaction(deferred: true);
+    using var query = db.CreateCommand();
+    query.Transaction = tx;
+    query.Parameters.AddWithValue("$session", batch.SessionId!);
+    string? previous = null;
+    if (batch.ImportKey is not null)
+    {
+        query.CommandText = "SELECT payload FROM import_receipts WHERE session_id=$session AND import_key=$key";
+        query.Parameters.AddWithValue("$key", batch.ImportKey);
+        previous = query.ExecuteScalar() as string;
+    }
+    query.CommandText = """
+        SELECT l.lap_time_ms, s.source FROM laps l
+        LEFT JOIN lap_sources s ON s.lap_id = l.id
+        WHERE l.session_id=$session AND l.lap_number=$number
+        """;
+    var number = query.Parameters.Add("$number", SqliteType.Integer);
+    var rows = new List<PreviewLap>();
+    foreach (var group in batch.Laps!.GroupBy(l => l.LapNumber).OrderBy(g => g.Key))
+    {
+        number.Value = group.Key;
+        using var row = query.ExecuteReader();
+        bool exists = row.Read();
+        int? stored = exists ? row.GetInt32(0) : null;
+        string? source = exists && !row.IsDBNull(1) ? row.GetString(1) : null;
+        var status = group.Count() > 1 ? "duplicateInput" : !exists ? "new"
+            : stored != group.First().LapTimeMs ? "timeConflict"
+            : source != batch.Source ? "sourceConflict" : "identical";
+        rows.Add(new(group.Key, status, stored, source));
+    }
+    string action = previous is not null
+        ? (previous == CanonicalBatch(batch) ? "replay" : "keyConflict")
+        : rows.All(l => l.Status == "new") ? "insert" : "conflict";
+    return Results.Ok(new { action, laps = rows });
+});
+
+app.MapPost("/api/imports", IResult (LapBatch batch) =>
+{
+    if (ValidateBatch(batch) is { } error) return error;
     using var db = Open();
     using var tx = db.BeginTransaction();
     // The receipt and lap writes share one transaction. A failed batch never claims a key.
     if (batch.ImportKey is not null)
     {
-        var payload = System.Text.Json.JsonSerializer.Serialize(new {
-            batch.Source, laps = batch.Laps.OrderBy(l => l.LapNumber)
-        });
+        var payload = CanonicalBatch(batch);
         using var receipt = db.CreateCommand();
         receipt.Transaction = tx;
-        receipt.Parameters.AddWithValue("$session", batch.SessionId);
+        receipt.Parameters.AddWithValue("$session", batch.SessionId!);
         receipt.Parameters.AddWithValue("$key", batch.ImportKey);
         receipt.CommandText = "SELECT payload FROM import_receipts WHERE session_id=$session AND import_key=$key";
         if (receipt.ExecuteScalar() is string previous)
@@ -125,7 +188,7 @@ app.MapPost("/api/imports", IResult (LapBatch batch) =>
             tx.Rollback();
             if (payload != previous)
                 return Results.Conflict(new { error = "Import key already used for different data." });
-            return Results.Ok(new { imported = 0, replayed = true, lapCount = batch.Laps.Length });
+            return Results.Ok(new { imported = 0, replayed = true, lapCount = batch.Laps!.Length });
         }
         receipt.CommandText = "INSERT INTO import_receipts VALUES ($session, $key, $payload)";
         receipt.Parameters.AddWithValue("$payload", payload);
@@ -137,16 +200,16 @@ app.MapPost("/api/imports", IResult (LapBatch batch) =>
         INSERT INTO laps(session_id, lap_number, lap_time_ms) VALUES ($session, $lap, $time)
         ON CONFLICT(session_id, lap_number) DO NOTHING RETURNING id
         """;
-    insert.Parameters.AddWithValue("$session", batch.SessionId);
+    insert.Parameters.AddWithValue("$session", batch.SessionId!);
     var number = insert.Parameters.Add("$lap", SqliteType.Integer);
     var duration = insert.Parameters.Add("$time", SqliteType.Integer);
     using var tag = db.CreateCommand();
     tag.Transaction = tx;
     tag.CommandText = "INSERT INTO lap_sources(lap_id, source, imported_utc) VALUES ($id, $source, $utc)";
-    tag.Parameters.AddWithValue("$source", batch.Source);
+    tag.Parameters.AddWithValue("$source", batch.Source!);
     tag.Parameters.AddWithValue("$utc", DateTimeOffset.UtcNow.ToString("O"));
     var key = tag.Parameters.Add("$id", SqliteType.Integer);
-    foreach (var row in batch.Laps)
+    foreach (var row in batch.Laps!)
     {
         number.Value = row.LapNumber;
         duration.Value = row.LapTimeMs;
@@ -159,7 +222,7 @@ app.MapPost("/api/imports", IResult (LapBatch batch) =>
         tag.ExecuteNonQuery();
     }
     tx.Commit();
-    return Results.Created($"/api/sessions/{batch.SessionId}", new { imported = batch.Laps.Length });
+    return Results.Created($"/api/sessions/{batch.SessionId}", new { imported = batch.Laps!.Length });
 });
 
 app.MapGet("/api/sessions", () =>
@@ -241,10 +304,8 @@ app.MapGet("/api/sessions/{sessionId}", IResult (string sessionId) =>
     });
 });
 
-app.MapGet("/api/compare", IResult (string baseline, string candidate) =>
+static void ConfigureComparison(SqliteCommand query, string baseline, string candidate)
 {
-    using var db = Open();
-    using var query = db.CreateCommand();
     query.CommandText = """
         SELECT lap_number,
             MAX(CASE WHEN session_id = $a THEN lap_time_ms END),
@@ -254,6 +315,13 @@ app.MapGet("/api/compare", IResult (string baseline, string candidate) =>
         """;
     query.Parameters.AddWithValue("$a", baseline);
     query.Parameters.AddWithValue("$b", candidate);
+}
+
+app.MapGet("/api/compare", IResult (string baseline, string candidate) =>
+{
+    using var db = Open();
+    using var query = db.CreateCommand();
+    ConfigureComparison(query, baseline, candidate);
     using var rows = query.ExecuteReader();
     var laps = new List<Comparison>();
     while (rows.Read())
@@ -277,6 +345,50 @@ app.MapGet("/api/compare", IResult (string baseline, string candidate) =>
         }
     });
 });
+// Compare the same consecutive laps on both cars. A sparse join cannot bridge a gap.
+app.MapGet("/api/compare/windows", IResult (string baseline, string candidate, int length) =>
+{
+    if (length is < 1 or > 500) return Results.BadRequest();
+    using var db = Open();
+    using var query = db.CreateCommand();
+    ConfigureComparison(query, baseline, candidate);
+    using var rows = query.ExecuteReader();
+    var queue = new Queue<(int A, int B)>();
+    bool hasA = false, hasB = false;
+    int last = 0, count = 0;
+    long sumA = 0, sumB = 0;
+    MatchedWindow? lowest = null, highest = null;
+    while (rows.Read())
+    {
+        hasA |= !rows.IsDBNull(1);
+        hasB |= !rows.IsDBNull(2);
+        if (rows.IsDBNull(1) || rows.IsDBNull(2)) continue;
+        int lap = rows.GetInt32(0);
+        if (lap - last != 1)
+        {
+            queue.Clear();
+            sumA = sumB = 0;
+        }
+        last = lap;
+        int a = rows.GetInt32(1), b = rows.GetInt32(2);
+        queue.Enqueue((a, b));
+        sumA += a;
+        sumB += b;
+        if (queue.Count > length)
+        {
+            var oldest = queue.Dequeue();
+            sumA -= oldest.A;
+            sumB -= oldest.B;
+        }
+        if (queue.Count < length) continue;
+        count++;
+        var current = new MatchedWindow(lap - length + 1, lap, sumA, sumB, sumB - sumA);
+        if (lowest is null || current.DeltaMs < lowest.DeltaMs) lowest = current;
+        if (highest is null || current.DeltaMs > highest.DeltaMs) highest = current;
+    }
+    if (!hasA || !hasB) return Results.NotFound();
+    return Results.Ok(new { baseline, candidate, length, count, lowest, highest });
+});
 app.Run();
 
 record Lap(long Id, string SessionId, int LapNumber, int LapTimeMs);
@@ -289,3 +401,7 @@ record Comparison(int LapNumber, int? BaselineMs, int? CandidateMs, int? DeltaMs
 record SessionSummary(string SessionId, int LapCount, int FirstLap, int LastLap,
     int BestMs, int SourceCount, int UntaggedLaps);
 record PaceWindow(int FirstLap, int LastLap, long TotalMs, double MeanMs);
+
+record Receipt(string Source, [property: System.Text.Json.Serialization.JsonPropertyName("laps")] Timing[] Laps);
+record PreviewLap(int LapNumber, string Status, int? StoredMs, string? StoredSource);
+record MatchedWindow(int FirstLap, int LastLap, long BaselineMs, long CandidateMs, long DeltaMs);
