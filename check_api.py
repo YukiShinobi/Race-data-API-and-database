@@ -140,3 +140,42 @@ if __name__ == "__main__":
             assert call(pairs + "MIX")[1]["matched"] == dict(
                 count=3, candidateFaster=1, tied=1, baselineFaster=1, meanDeltaMs=-10, totalDeltaMs=-30)
             print("Passed keyed retries, catalog, sparse intervals, rolling pace and paired statistics.")
+
+            preview = imports + "/preview"
+            receipt = "/api/sessions/RETRY/receipt?importKey="
+            snapshot = call("/health")[1]
+            assert call(receipt + "missing")[0] == 404
+            copy = call(receipt + "run.1")[1]
+            assert copy == dict(keyed, laps=sorted(rows, key=lambda row: row["lapNumber"]))
+            assert call(preview, copy)[1]["action"] == "replay"
+            assert call(imports, copy)[1]["replayed"]
+            assert call(preview, dict(copy, source="another"))[1]["action"] == "keyConflict"
+            assert call(preview, dict(copy, laps=[]))[0] == 400
+            assert call(preview, dict(copy, sessionId="FRESH"))[1]["action"] == "insert"
+            assert call("/api/sessions/FRESH/receipt?importKey=run.1")[0] == 404
+            probe = dict(batch, laps=rows + [rows[0], dict(lapNumber=5, lapTimeMs=70000)])
+            result = call(preview, probe)[1]
+            assert result["action"] == "conflict"
+            assert [r["status"] for r in result["laps"]] == ["identical","identical","duplicateInput","new"]
+            assert result["laps"][-1]["storedMs"] is None
+            conflict = call(preview, dict(batch, source="other", laps=[
+                dict(rows[0],lapTimeMs=10), rows[1]]))[1]["laps"]
+            assert [r["status"] for r in conflict] == ["sourceConflict","timeConflict"]
+            assert conflict[1]["storedMs"] == 81000 and conflict[1]["storedSource"] == "synthetic:v1"
+            assert call("/health")[1] == snapshot
+
+            windows = "/api/compare/windows?baseline=TEST-43&candidate=MIX&length="
+            two = call(windows + "2")[1]
+            assert two["count"] == 1
+            assert two["lowest"] == two["highest"] == dict(firstLap=3, lastLap=4,
+                baselineMs=162000, candidateMs=161960, deltaMs=-40)
+            one = call(windows + "1")[1]
+            assert one["lowest"]["deltaMs"] == -40 and one["highest"]["deltaMs"] == 10
+            assert call(windows + "3")[1]["lowest"] is None
+            assert call(windows.replace("MIX","SPARSE")+"1")[1]["count"] == 0
+            assert call(windows.replace("MIX","MISSING")+"1")[0] == 404
+            assert call(windows + "501")[0] == 400
+            same = windows.replace("TEST-43","SPARSE").replace("MIX","SPARSE")
+            assert call(same + "2")[1]["lowest"]["baselineMs"] == 4_000_000_000
+            assert call(same + "1")[1]["highest"]["firstLap"] == 5
+            print("Passed read-only import preview, receipt recovery and matched windows.")

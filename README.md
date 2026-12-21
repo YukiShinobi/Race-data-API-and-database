@@ -53,3 +53,17 @@ Session details include each source tag and import time in UTC (null for untagge
 ## Retry a batch safely
 
 Add an optional top-level `"importKey":"practice.01"` to the batch before the first POST. Keys use the source tag character and length limits and are scoped to the session. If a response is lost, resend the same key, source and timings in any order. SQLite saves a receipt with the batch. A retry returns 200 with `replayed: true` and zero new rows, preserving timestamps even after restart. A different payload under that key returns 409. Failed transactions leave the key available. Without a key the original duplicate rules apply.
+
+## Check an import before writing
+
+POST the same body to `/api/imports/preview` first. For example, with the dashboard's private batch on disk, run
+
+    curl -H 'Content-Type: application/json' --data-binary @batch.json http://127.0.0.1:5080/api/imports/preview
+
+The response describes a single SQLite snapshot. It reserves nothing. The actual POST still checks for concurrent writes. The action is `insert`, `replay`, `keyConflict` or `conflict`. A saved key takes precedence. Rows describe each requested lap in numeric order, showing any stored milliseconds and source. Repeated input numbers take priority over time conflicts, then source conflicts. Even identical rows conflict without a matching receipt.
+
+GET `/api/sessions/RUN-B/receipt?importKey=practice.01` reconstructs a keyed import in lap order, including its source and key. It excludes later batches. Unknown keys return 404. Treat recovered batches as private just like the originals.
+
+## Find where two runs diverge
+
+GET `/api/compare/windows?baseline=A&candidate=B&length=3` compares every consecutive three-lap stretch recorded by both cars. Choose 1–500 laps. Each missing lap breaks the sequence. The lowest and highest candidate-minus-baseline totals in ms show where the candidate did best and worst relative to the baseline. A positive value always means slower. Ties select the earliest window. When both sessions exist but share no complete window, count is zero and both results are null.
