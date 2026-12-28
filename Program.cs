@@ -78,17 +78,30 @@ app.MapPost("/api/laps", IResult (NewLap input) =>
         || input.LapNumber <= 0 || input.LapTimeMs <= 0)
         return Results.BadRequest(new { error = "Use a 1–48 character session ID (letters, digits, _ or -), a positive lap number and positive integer milliseconds." });
 
+    // Acquire the write transaction before running the insert. A concurrent
+    // duplicate request must wait for the winning transaction, not attempt to
+    // finalize an implicit RETURNING statement while another writer commits.
     using var db = Open();
+    using var tx = db.BeginTransaction();
     using var insert = db.CreateCommand();
+    insert.Transaction = tx;
     insert.CommandText = """
         INSERT INTO laps(session_id, lap_number, lap_time_ms) VALUES ($session, $lap, $time)
-        ON CONFLICT(session_id, lap_number) DO NOTHING RETURNING id
+        ON CONFLICT(session_id, lap_number) DO NOTHING
         """;
     insert.Parameters.AddWithValue("$session", input.SessionId);
     insert.Parameters.AddWithValue("$lap", input.LapNumber);
     insert.Parameters.AddWithValue("$time", input.LapTimeMs);
-    if (insert.ExecuteScalar() is not long id)
+    if (insert.ExecuteNonQuery() == 0)
+    {
+        tx.Rollback();
         return Results.Conflict(new { error = "Lap already exists in this session." });
+    }
+    using var key = db.CreateCommand();
+    key.Transaction = tx;
+    key.CommandText = "SELECT last_insert_rowid()";
+    var id = (long)key.ExecuteScalar()!;
+    tx.Commit();
     return Results.Created($"/api/laps/{id}", new Lap(id, input.SessionId, input.LapNumber, input.LapTimeMs));
 });
 
