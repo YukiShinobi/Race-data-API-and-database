@@ -1,3 +1,5 @@
+> **Portfolio review — 28 December 2026:** Review #2 adds transaction-bound import receipts and pace coverage; #3 builds on it with preview and matched consecutive windows. The checks exercised repeat-key requests, restart recovery, source conflicts and 64-bit elapsed sums against SQLite. These are review changes, not a published API release. Implementation review: [#3](https://github.com/YukiShinobi/Race-data-API-and-database/pull/3), [#2](https://github.com/YukiShinobi/Race-data-API-and-database/pull/2). GitHub Actions passed for the reviewed heads at the time of this documentation update. Review changes are not part of the default branch until integrated.
+
 # Race data API
 
 [**Open the portfolio demo ↗**](https://yuki-motorsport-lab.vercel.app/) · [Run the API](#run-locally) · [Batch import](#import-completed-laps-and-compare-runs) · [HTTP tests](check_api.py)
