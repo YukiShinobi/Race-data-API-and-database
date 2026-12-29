@@ -10,6 +10,9 @@ SqliteConnection Open()
 {
     var db = new SqliteConnection(connectionString);
     db.Open();
+    using var pragmas = db.CreateCommand();
+    pragmas.CommandText = "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;";
+    pragmas.ExecuteNonQuery();
     return db;
 }
 
@@ -46,16 +49,20 @@ app.MapGet("/health", () =>
     return Results.Ok(new { status = "ok", lapCount = (long)command.ExecuteScalar()! });
 });
 
-app.MapGet("/api/laps", (string? sessionId) =>
+app.MapGet("/api/laps", IResult (string? sessionId, int? after, int? limit) =>
 {
+    if (after is < 0 || limit is <= 0 or > 500)
+        return Results.BadRequest(new { error = "after must be non-negative and limit must be 1–500." });
     using var db = Open();
     using var query = db.CreateCommand();
     query.CommandText = """
         SELECT id, session_id, lap_number, lap_time_ms FROM laps
-        WHERE ($session IS NULL OR session_id = $session)
-        ORDER BY session_id, lap_number
+        WHERE ($session IS NULL OR session_id = $session) AND ($after IS NULL OR id > $after)
+        ORDER BY id LIMIT $limit
         """;
     query.Parameters.AddWithValue("$session", (object?)sessionId ?? DBNull.Value);
+    query.Parameters.AddWithValue("$after", (object?)after ?? DBNull.Value);
+    query.Parameters.AddWithValue("$limit", limit ?? 500);
     using var rows = query.ExecuteReader();
     var laps = new List<Lap>();
     while (rows.Read()) laps.Add(ReadLap(rows));
@@ -99,6 +106,8 @@ app.MapPost("/api/imports", IResult (LapBatch batch) =>
         || batch.Laps is not { Length: >= 1 and <= 500 }
         || batch.Laps.Any(row => row is not { LapNumber: > 0, LapTimeMs: > 0 }))
         return Results.BadRequest(new { error = "Provide a session ID, source tag and 1–500 positive lap numbers and times in ms." });
+    if (batch.Laps.Select(row => row.LapNumber).Distinct().Count() != batch.Laps.Length)
+        return Results.BadRequest(new { error = "Each lap number may occur only once in an import batch." });
 
     using var db = Open();
     using var tx = db.BeginTransaction();
@@ -157,6 +166,26 @@ app.MapGet("/api/sessions/{sessionId}", IResult (string sessionId) =>
             l.LapNumber, l.LapTimeMs, deltaMs = l.LapTimeMs - bestMs, l.Source, l.ImportedUtc
         })
     });
+});
+
+app.MapGet("/api/sessions/{sessionId}/sources", IResult (string sessionId) =>
+{
+    using var db = Open();
+    using var query = db.CreateCommand();
+    query.CommandText = """
+        SELECT COALESCE(s.source, '(unknown)') AS source, COUNT(*) AS count,
+               MIN(s.imported_utc) AS firstImportedUtc, MAX(s.imported_utc) AS lastImportedUtc
+        FROM laps l LEFT JOIN lap_sources s ON s.lap_id = l.id
+        WHERE l.session_id = $session GROUP BY COALESCE(s.source, '(unknown)') ORDER BY source
+        """;
+    query.Parameters.AddWithValue("$session", sessionId);
+    using var rows = query.ExecuteReader();
+    var sources = new List<object>();
+    while (rows.Read())
+        sources.Add(new { source = rows.GetString(0), count = rows.GetInt64(1),
+            firstImportedUtc = rows.IsDBNull(2) ? null : rows.GetString(2),
+            lastImportedUtc = rows.IsDBNull(3) ? null : rows.GetString(3) });
+    return sources.Count == 0 ? Results.NotFound() : Results.Ok(new { sessionId, sources });
 });
 
 app.MapGet("/api/compare", IResult (string baseline, string candidate) =>
