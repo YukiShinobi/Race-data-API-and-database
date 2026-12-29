@@ -10,6 +10,9 @@ SqliteConnection Open()
 {
     var db = new SqliteConnection(connectionString);
     db.Open();
+    using var pragmas = db.CreateCommand();
+    pragmas.CommandText = "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;";
+    pragmas.ExecuteNonQuery();
     return db;
 }
 
