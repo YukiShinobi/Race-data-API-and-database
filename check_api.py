@@ -94,4 +94,12 @@ if __name__ == "__main__":
             assert call(path + "?sessionId=TEST-42")[1] == [created]
             assert call(path + "?sessionId=MISSING")[1] == []
             assert call(path, lap)[0] == 409
+            assert call(path + "?limit=0")[0] == 400
+            assert len(call(path + "?sessionId=TEST-42&limit=1")[1]) == 1
+            assert call(path + "?after=0&limit=1")[1][0]["id"] == 1
+            assert call("/api/imports", batch | {"sessionId": "TEST-44", "laps": [rows[0], rows[0]]})[0] == 400
+            sources = call("/api/sessions/TEST-43/sources")[1]["sources"]
+            assert sources == [{"source": "synthetic:v1", "count": 3,
+                                "firstImportedUtc": sources[0]["firstImportedUtc"],
+                                "lastImportedUtc": sources[0]["lastImportedUtc"]}]
             print("Passed persistence, duplicate writes, session filtering and HTTP contracts.")
