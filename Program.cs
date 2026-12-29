@@ -159,6 +159,33 @@ app.MapGet("/api/sessions/{sessionId}", IResult (string sessionId) =>
     });
 });
 
+app.MapGet("/api/sessions/{sessionId}/coverage", IResult (string sessionId) =>
+{
+    using var db = Open();
+    using var query = db.CreateCommand();
+    query.CommandText = "SELECT lap_number FROM laps WHERE session_id = $session ORDER BY lap_number";
+    query.Parameters.AddWithValue("$session", sessionId);
+    using var rows = query.ExecuteReader();
+    var numbers = new List<int>();
+    while (rows.Read()) numbers.Add(rows.GetInt32(0));
+    if (numbers.Count == 0) return Results.NotFound();
+    var ranges = new List<object>();
+    var start = numbers[0];
+    var previous = start;
+    foreach (var number in numbers.Skip(1))
+    {
+        if (number != previous + 1)
+        {
+            ranges.Add(new { firstLap = start, lastLap = previous, count = previous - start + 1 });
+            start = number;
+        }
+        previous = number;
+    }
+    ranges.Add(new { firstLap = start, lastLap = previous, count = previous - start + 1 });
+    return Results.Ok(new { sessionId, recorded = numbers.Count, firstLap = numbers[0],
+        lastLap = numbers[^1], missing = numbers[^1] - numbers[0] + 1 - numbers.Count, ranges });
+});
+
 app.MapGet("/api/compare", IResult (string baseline, string candidate) =>
 {
     using var db = Open();
