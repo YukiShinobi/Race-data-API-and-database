@@ -71,7 +71,7 @@ if __name__ == "__main__":
             for change in ({"laps": []}, {"laps": [None]}, {"laps": rows * 167},
                            {"source": "bad tag"}, {"sessionId": "bad/"}, {"laps": rows + [{}]}):
                 assert call("/api/imports", batch | change)[0] == 400
-            assert call("/api/imports", batch | {"laps": rows * 2})[0] == 409
+            assert call("/api/imports", batch | {"laps": rows * 2})[0] == 400
             assert call("/api/imports", batch | {"sessionId": "TEST-42"})[0] == 409
             assert len(call(path)[1]) == 3
             assert call("/api/imports", batch) == (201, {"imported":3}, "/api/sessions/TEST-43")
