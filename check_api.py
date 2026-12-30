@@ -53,6 +53,13 @@ if __name__ == "__main__":
         db = Path(temp) / "check.db"
         with running(db):
             assert call("/health")[1] == {"status": "ok", "lapCount": 2}
+            audit = call("/health/integrity")[1]
+            assert audit["status"] == "ok"
+            assert audit["lapCount"] == 2
+            assert audit["sourcedLapCount"] == 0
+            assert audit["orphanSourceCount"] == 0
+            assert audit["invalidTimingCount"] == 0
+            assert audit["issues"] == []
             assert call("/api/laps/1")[1]["lapTimeMs"] == 90123
             assert call("/api/laps/999")[0] == 404
             path = "/api/laps"
