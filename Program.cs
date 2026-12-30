@@ -184,6 +184,52 @@ app.MapGet("/api/compare", IResult (string baseline, string candidate) =>
         return Results.NotFound();
     return Results.Ok(new { baseline, candidate, laps });
 });
+app.MapGet("/health/integrity", () =>
+{
+    using var db = Open();
+    using var command = db.CreateCommand();
+    command.CommandText = """
+        SELECT
+            (SELECT count(*) FROM laps WHERE lap_number <= 0 OR lap_time_ms <= 0),
+            (SELECT count(*) FROM lap_sources s LEFT JOIN laps l ON l.id = s.lap_id WHERE l.id IS NULL),
+            (SELECT count(*) FROM laps l INNER JOIN lap_sources s ON s.lap_id = l.id),
+            (SELECT max(imported_utc) FROM lap_sources)
+        """;
+    using var row = command.ExecuteReader();
+    row.Read();
+    var invalidTimingCount = row.GetInt64(0);
+    var orphanSourceCount = row.GetInt64(1);
+    var sourcedLapCount = row.GetInt64(2);
+    var latestImportUtc = row.IsDBNull(3) ? null : row.GetString(3);
+    var issues = new List<string>();
+    if (invalidTimingCount > 0)
+        issues.Add("laps contain non-positive lap numbers or timings");
+    if (orphanSourceCount > 0)
+        issues.Add("lap_sources contains rows without a matching lap");
+    return Results.Ok(new
+    {
+        status = issues.Count == 0 ? "ok" : "degraded",
+        checkedAtUtc = DateTimeOffset.UtcNow.ToString("O"),
+        lapCount = CountRows(db, "laps"),
+        sourcedLapCount,
+        orphanSourceCount,
+        invalidTimingCount,
+        latestImportUtc,
+        issues
+    });
+});
+
+static long CountRows(SqliteConnection db, string table)
+{
+    using var command = db.CreateCommand();
+    command.CommandText = table switch
+    {
+        "laps" => "SELECT count(*) FROM laps",
+        _ => throw new ArgumentOutOfRangeException(nameof(table))
+    };
+    return (long)command.ExecuteScalar()!;
+}
+
 app.Run();
 
 record Lap(long Id, string SessionId, int LapNumber, int LapTimeMs);
