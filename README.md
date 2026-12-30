@@ -20,7 +20,7 @@ curl -i -H 'Content-Type: application/json' -d '{"sessionId":"TEST-42","lapNumbe
 curl 'http://127.0.0.1:5080/api/laps?sessionId=TEST-42'
 ```
 
-GET `/api/laps/{id}` returns a single lap or 404. GET `/health` reads the lap count from SQLite. Times use integer milliseconds. A lap time needs an actual timing boundary. Do not derive it from the span of telemetry samples.
+GET `/api/laps/{id}` returns a single lap or 404. GET `/health` reads the lap count from SQLite. GET `/health/integrity` performs a read-only consistency audit: it reports invalid timings, orphaned provenance rows, sourced-lap coverage, the latest import timestamp and an actionable `issues` list. A clean database returns `status: "ok"`; corruption or manual edits return `status: "degraded"` without repairing or deleting anything. Times use integer milliseconds. A lap time needs an actual timing boundary. Do not derive it from the span of telemetry samples.
 
 ## Test
 
