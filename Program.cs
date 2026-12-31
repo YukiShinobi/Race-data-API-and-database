@@ -159,6 +159,50 @@ app.MapGet("/api/sessions/{sessionId}", IResult (string sessionId) =>
     });
 });
 
+app.MapGet("/api/sessions/{sessionId}/stats", IResult (string sessionId) =>
+{
+    using var db = Open();
+    using var query = db.CreateCommand();
+    query.CommandText = """
+        SELECT lap_number, lap_time_ms FROM laps
+        WHERE session_id = $session ORDER BY lap_number
+        """;
+    query.Parameters.AddWithValue("$session", sessionId);
+    using var rows = query.ExecuteReader();
+    var timings = new List<(int Number, int Time)>();
+    while (rows.Read()) timings.Add((rows.GetInt32(0), rows.GetInt32(1)));
+    if (timings.Count == 0) return Results.NotFound();
+
+    var values = timings.Select(row => row.Time).OrderBy(value => value).ToArray();
+    static double Percentile(int[] values, double percentile)
+    {
+        var position = (values.Length - 1) * percentile;
+        var lower = (int)Math.Floor(position);
+        var upper = (int)Math.Ceiling(position);
+        if (lower == upper) return values[lower];
+        return values[lower] + (values[upper] - values[lower]) * (position - lower);
+    }
+    var sources = new Dictionary<string, int>(StringComparer.Ordinal);
+    using var sourceQuery = db.CreateCommand();
+    sourceQuery.CommandText = """
+        SELECT COALESCE(s.source, 'unlabelled'), COUNT(*)
+        FROM laps l LEFT JOIN lap_sources s ON s.lap_id = l.id
+        WHERE l.session_id = $session GROUP BY COALESCE(s.source, 'unlabelled')
+        ORDER BY COALESCE(s.source, 'unlabelled')
+        """;
+    sourceQuery.Parameters.AddWithValue("$session", sessionId);
+    using var sourceRows = sourceQuery.ExecuteReader();
+    while (sourceRows.Read()) sources[sourceRows.GetString(0)] = sourceRows.GetInt32(1);
+
+    return Results.Ok(new {
+        sessionId, lapCount = values.Length, bestMs = values[0], worstMs = values[^1],
+        meanMs = values.Average(), medianMs = Percentile(values, 0.5),
+        p90Ms = Percentile(values, 0.9), spreadMs = values[^1] - values[0],
+        missingBetween = timings[^1].Number - timings[0].Number + 1 - timings.Count,
+        sources
+    });
+});
+
 app.MapGet("/api/compare", IResult (string baseline, string candidate) =>
 {
     using var db = Open();

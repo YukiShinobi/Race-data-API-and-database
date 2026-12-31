@@ -44,3 +44,9 @@ Use the dashboard converter's batch.json, or try this synthetic input. Use a sep
 A batch takes 1–500 positive integer timings. Session IDs allow 1–48 ASCII letters, digits, underscores or hyphens. Source tags allow those characters plus dot and colon up to 128 characters. Invalid batches return 400. Duplicate lap numbers anywhere in the batch or session return 409 and roll back every insert. The service adds a separate source table on startup, preserving existing lap IDs.
 
 Session details include each source tag and import time in UTC (null for untagged records), delta from the fastest recorded lap, arithmetic mean including slow laps and the number of missing lap numbers between the first and last. Comparison matches by lap number. Negative delta means the candidate was faster. Unpaired laps stay visible with a null delta. An unknown session returns 404. Compare equivalent sessions only, as conditions and pit laps are unadjusted.
+
+### Session statistics
+
+`GET /api/sessions/{sessionId}/stats` is a read-only summary for a persisted session: lap count, best/worst, mean, interpolated median and p90, spread, missing lap count and source counts. It returns 404 for an unknown session and keeps the existing lap/session response contracts unchanged.
+
+Run `python3 check_api.py` after the .NET release build to exercise persistence, import, comparison and statistics together.
