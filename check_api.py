@@ -85,6 +85,11 @@ if __name__ == "__main__":
         with running(db):
             assert len(call(path)[1]) == 6
             assert call("/api/sessions/TEST-43")[1] == before
+            stats = call("/api/sessions/TEST-43/stats")[1]
+            assert stats["lapCount"] == 3 and stats["bestMs"] == 81000
+            assert stats["medianMs"] == 81000 and stats["p90Ms"] == 81192.0
+            assert stats["sources"] == {"synthetic:v1": 3}
+            assert call("/api/sessions/MISSING/stats")[0] == 404
             diff = "/api/compare?baseline=TEST-42&candidate="
             assert call(diff + "MISSING")[0] == 404
             result = call(diff + "TEST-43")[1]["laps"]
