@@ -1,4 +1,6 @@
 using Microsoft.Data.Sqlite;
+using System.Globalization;
+using System.Text;
 using System.Text.RegularExpressions;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -159,6 +161,32 @@ app.MapGet("/api/sessions/{sessionId}", IResult (string sessionId) =>
     });
 });
 
+app.MapGet("/api/sessions/{sessionId}/export", IResult (string sessionId) =>
+{
+    using var db = Open();
+    using var query = db.CreateCommand();
+    query.CommandText = """
+        SELECT l.lap_number, l.lap_time_ms, s.source, s.imported_utc
+        FROM laps l LEFT JOIN lap_sources s ON s.lap_id = l.id
+        WHERE l.session_id = $session ORDER BY l.lap_number
+        """;
+    query.Parameters.AddWithValue("$session", sessionId);
+    using var rows = query.ExecuteReader();
+    var csv = new StringBuilder("lap_number,lap_time_ms,source,imported_utc\n");
+    var count = 0;
+    while (rows.Read())
+    {
+        csv.Append(rows.GetInt32(0).ToString(CultureInfo.InvariantCulture)).Append(',')
+           .Append(rows.GetInt32(1).ToString(CultureInfo.InvariantCulture)).Append(',')
+           .Append(Csv(rows.IsDBNull(2) ? null : rows.GetString(2))).Append(',')
+           .Append(Csv(rows.IsDBNull(3) ? null : rows.GetString(3))).Append('\n');
+        count++;
+    }
+    if (count == 0) return Results.NotFound();
+    return Results.File(Encoding.UTF8.GetBytes(csv.ToString()), "text/csv; charset=utf-8",
+        $"{sessionId}.csv", enableRangeProcessing: false);
+});
+
 app.MapGet("/api/compare", IResult (string baseline, string candidate) =>
 {
     using var db = Open();
@@ -185,6 +213,13 @@ app.MapGet("/api/compare", IResult (string baseline, string candidate) =>
     return Results.Ok(new { baseline, candidate, laps });
 });
 app.Run();
+
+static string Csv(string? value)
+{
+    if (value is null) return "";
+    return value.IndexOfAny([',', '"', '\r', '\n']) < 0
+        ? value : $"\"{value.Replace("\"", "\"\"")}\"";
+}
 
 record Lap(long Id, string SessionId, int LapNumber, int LapTimeMs);
 record NewLap(string? SessionId, int LapNumber, int LapTimeMs);
